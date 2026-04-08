@@ -1,0 +1,1459 @@
+from __future__ import annotations
+
+import argparse
+import logging
+
+import gradio as gr
+
+from voice_clone_core import (
+    GenerationResult,
+    generate_voice_clone,
+    get_asr_model_choices,
+    get_best_device,
+    get_default_asr_device,
+    inspect_audio,
+    normalize_device_choice,
+    normalize_language,
+    prepare_reference_audio,
+    transcribe_reference,
+)
+
+
+LANGUAGE_CHOICES = [
+    "Auto",
+    "uz",
+    "en",
+    "ru",
+    "tr",
+    "kk",
+    "ky",
+    "tg",
+]
+
+DEVICE_CHOICES = ["auto", "cpu", "mps"]
+ASR_MODEL_CHOICES = get_asr_model_choices()
+
+
+def field_header(title: str, hint: str | None = None) -> str:
+    hint_html = f'<div class="field-hint">{hint}</div>' if hint else ""
+    return f'<div class="field-title">{title}</div>{hint_html}'
+
+
+NOTIFICATION_HEAD = """
+<script>
+window.voiceCloneStudio = window.voiceCloneStudio || {
+  audioContext: null,
+  normalizeNumber(value, fallback) {
+    if (value === null || value === undefined || value === "") return fallback;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  },
+  normalizeOptionalNumber(value) {
+    if (value === null || value === undefined || value === "") return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  },
+  normalizeTrimWindow(trimStart, trimEnd) {
+    const start = this.normalizeNumber(trimStart, 0);
+    const endCandidate = this.normalizeNumber(trimEnd, 30);
+    return [start, Math.max(start, endCandidate)];
+  },
+  async ensureAudioReady() {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return null;
+    if (!this.audioContext) {
+      this.audioContext = new AudioContextClass();
+    }
+    if (this.audioContext.state === "suspended") {
+      try {
+        await this.audioContext.resume();
+      } catch (error) {
+        return this.audioContext;
+      }
+    }
+    return this.audioContext;
+  },
+  async playDoneSound() {
+    const ctx = await this.ensureAudioReady();
+    if (!ctx) return [];
+
+    const now = ctx.currentTime + 0.02;
+    const notes = [
+      { freq: 659.25, duration: 0.12, delay: 0.00, gain: 0.05 },
+      { freq: 830.61, duration: 0.16, delay: 0.11, gain: 0.045 },
+      { freq: 987.77, duration: 0.20, delay: 0.25, gain: 0.04 },
+    ];
+
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(note.freq, now + note.delay);
+      gain.gain.setValueAtTime(0.0001, now + note.delay);
+      gain.gain.exponentialRampToValueAtTime(note.gain, now + note.delay + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.delay + note.duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.delay);
+      osc.stop(now + note.delay + note.duration + 0.03);
+    }
+    return [];
+  },
+  async ensurePermission() {
+    await this.ensureAudioReady();
+    if (!("Notification" in window)) return "unsupported";
+    if (Notification.permission === "default") {
+      try {
+        return await Notification.requestPermission();
+      } catch (error) {
+        return Notification.permission;
+      }
+    }
+    return Notification.permission;
+  },
+  async maybeNotify(message, title = "Voice Clone Studio") {
+    if (!message) return [];
+    await this.playDoneSound();
+    if (!("Notification" in window)) return [];
+    const permission = await this.ensurePermission();
+    const isBackgrounded = document.hidden || !document.hasFocus();
+    if (permission === "granted" && isBackgrounded) {
+      const notification = new Notification(title, {
+        body: message,
+        tag: "voice-clone-studio",
+      });
+      setTimeout(() => notification.close(), 6000);
+    }
+    return [];
+  },
+  normalizePreviewInputs(audioPath, trimStart, trimEnd) {
+    const [safeStart, safeEnd] = this.normalizeTrimWindow(trimStart, trimEnd);
+    return [audioPath, safeStart, safeEnd];
+  },
+  async normalizeTranscribeInputs(audioPath, trimStart, trimEnd, language, modelDevice, asrDevice, asrModel) {
+    await this.ensurePermission();
+    const [safeStart, safeEnd] = this.normalizeTrimWindow(trimStart, trimEnd);
+    return [audioPath, safeStart, safeEnd, language, modelDevice, asrDevice, asrModel];
+  },
+  async normalizeGenerateInputs(
+    text,
+    audioPath,
+    trimStart,
+    trimEnd,
+    refText,
+    language,
+    modelDevice,
+    asrDevice,
+    asrModel,
+    outputStem,
+    numStep,
+    guidanceScale,
+    speed,
+    duration,
+    denoise,
+    preprocessPrompt,
+    postprocessOutput
+  ) {
+    await this.ensurePermission();
+    const [safeStart, safeEnd] = this.normalizeTrimWindow(trimStart, trimEnd);
+    return [
+      text,
+      audioPath,
+      safeStart,
+      safeEnd,
+      refText,
+      language,
+      modelDevice,
+      asrDevice,
+      asrModel,
+      outputStem,
+      this.normalizeNumber(numStep, 32),
+      this.normalizeNumber(guidanceScale, 2.0),
+      this.normalizeNumber(speed, 1.0),
+      this.normalizeOptionalNumber(duration),
+      denoise,
+      preprocessPrompt,
+      postprocessOutput,
+    ];
+  }
+};
+</script>
+"""
+
+APP_CSS = """
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=DM+Mono:wght@400;500&display=swap');
+
+:root {
+  --bg:            #091015;
+  --surface:       #121b22;
+  --surface2:      #18232b;
+  --surface3:      #0e171d;
+  --border:        #253641;
+  --border-strong: #34505d;
+  --text:          #f2f7fb;
+  --text2:         #9fb2bf;
+  --accent:        #3dcfbc;
+  --accent-light:  rgba(61, 207, 188, 0.14);
+  --accent2:       #ff9a4d;
+  --accent2-light: rgba(255, 154, 77, 0.16);
+  --radius-sm:     8px;
+  --radius:        14px;
+  --radius-lg:     22px;
+  --radius-xl:     32px;
+  --shadow-sm:     0 6px 16px rgba(0,0,0,0.22);
+  --shadow:        0 16px 36px rgba(0,0,0,0.28);
+  --shadow-lg:     0 32px 80px rgba(0,0,0,0.38);
+}
+
+html, body { color-scheme: dark !important; }
+
+body,
+.gradio-container {
+  font-family: "DM Sans", "Avenir Next", sans-serif !important;
+  background:
+    radial-gradient(circle at top left, rgba(61, 207, 188, 0.10), transparent 26%),
+    radial-gradient(circle at top right, rgba(255, 154, 77, 0.10), transparent 22%),
+    linear-gradient(180deg, #071015 0%, #09141a 55%, #0b1217 100%) !important;
+  min-height: 100vh;
+  color: var(--text);
+}
+
+.gradio-container {
+  max-width: 100% !important;
+  padding: 28px 24px 56px !important;
+}
+
+#studio-shell {
+  width: min(1520px, 100%);
+  margin: 0 auto;
+}
+
+.studio-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,0.10);
+  background: rgba(18, 30, 37, 0.9);
+  color: rgba(233,247,248,0.92);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin: 2px 0 4px;
+  box-shadow: var(--shadow-sm);
+}
+
+/* ─── SECTION LABELS ─── */
+.section-label {
+  font-family: "DM Mono", monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #6fe0d0;
+  margin-bottom: 6px;
+  font-weight: 500;
+}
+
+.section-title {
+  font-size: 1.45rem;
+  font-weight: 700;
+  line-height: 1.1;
+  margin: 0 0 6px;
+  color: var(--text);
+  letter-spacing: -0.03em;
+}
+
+.section-copy {
+  margin: 0 0 18px;
+  color: var(--text2);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+
+/* ─── WORKSPACE CARDS ─── */
+.workspace-card {
+  background: linear-gradient(180deg, rgba(20,30,37,0.98), rgba(14,22,28,0.98));
+  border: 1px solid rgba(90, 122, 140, 0.22);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow);
+  padding: 24px;
+  position: relative;
+  overflow: hidden;
+}
+
+.workspace-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(61, 207, 188, 0.45), rgba(255, 154, 77, 0.34));
+  pointer-events: none;
+}
+
+.workspace-stack { gap: 16px !important; }
+
+.workspace-card label,
+.workspace-card .prose,
+.workspace-card .prose p,
+.workspace-card .prose li,
+.workspace-card .prose strong,
+.workspace-card .prose h1,
+.workspace-card .prose h2,
+.workspace-card .prose h3 {
+  color: var(--text) !important;
+}
+
+/* ─── FIELD SHELLS ─── */
+.field-shell,
+.slider-shell,
+.accordion-shell,
+.status-shell {
+  background: linear-gradient(180deg, #16222b 0%, #121c24 100%);
+  border: 1.5px solid #263744;
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.03), 0 10px 28px rgba(0,0,0,0.22);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.field-shell:focus-within,
+.slider-shell:focus-within {
+  border-color: #3dcfbc;
+  box-shadow: 0 0 0 3px rgba(61,207,188,0.14), 0 10px 28px rgba(0,0,0,0.26);
+}
+
+.field-shell.tight,
+.slider-shell.tight { padding: 10px 13px; }
+
+.field-shell .block,
+.slider-shell .block,
+.accordion-shell .block {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.field-shell > .block,
+.field-shell > div,
+.slider-shell > .block,
+.slider-shell > div {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.field-shell .wrap,
+.field-shell .stretch,
+.field-shell .form,
+.field-shell [data-testid],
+.field-shell [class*="container"],
+.field-shell [class*="wrap"],
+.field-shell [class*="block"],
+.slider-shell .wrap,
+.slider-shell .stretch,
+.slider-shell .form,
+.slider-shell [data-testid],
+.slider-shell [class*="container"],
+.slider-shell [class*="wrap"],
+.slider-shell [class*="block"] {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+/* ─── FIELD LABELS ─── */
+.field-title {
+  font-family: "DM Mono", monospace;
+  font-size: 0.72rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #77e4d5;
+  font-weight: 700;
+  margin-bottom: 5px;
+  line-height: 1.2;
+}
+
+.field-hint {
+  color: #90a6b4;
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1.45;
+  margin-bottom: 10px;
+}
+
+/* ─── TEXT INPUTS ─── */
+.field-shell input[type="text"],
+.field-shell input[type="number"],
+.field-shell textarea {
+  width: 100% !important;
+  background: linear-gradient(180deg, #0e171d 0%, #0b1318 100%) !important;
+  border: 1.5px solid #2a3f4d !important;
+  border-radius: 12px !important;
+  color: #eef7fa !important;
+  font-family: "DM Sans", sans-serif !important;
+  font-size: 0.98rem !important;
+  font-weight: 500 !important;
+  transition: border-color 0.15s, box-shadow 0.15s !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.03) !important;
+}
+
+.field-shell input[type="text"]:focus,
+.field-shell input[type="number"]:focus,
+.field-shell textarea:focus {
+  border-color: #3dcfbc !important;
+  box-shadow: 0 0 0 3px rgba(61,207,188,0.14), inset 0 1px 0 rgba(255,255,255,0.03) !important;
+  outline: none !important;
+}
+
+.field-shell input[type="text"],
+.field-shell input[type="number"] {
+  min-height: 44px !important;
+  padding: 0 12px !important;
+}
+
+.field-shell textarea {
+  min-height: 140px !important;
+  padding: 12px !important;
+  line-height: 1.6 !important;
+  resize: vertical !important;
+}
+
+.single-line-field textarea {
+  min-height: 48px !important;
+  max-height: 48px !important;
+  padding: 11px 12px !important;
+  resize: none !important;
+  overflow: hidden !important;
+}
+
+.single-line-field input[type="text"],
+.single-line-field input[type="number"] {
+  min-height: 48px !important;
+}
+
+.long-form-field textarea,
+.short-text textarea {
+  min-height: 108px !important;
+}
+
+.field-shell textarea::placeholder,
+.field-shell input::placeholder {
+  color: #738897 !important;
+  opacity: 1 !important;
+}
+
+/* ─── DROPDOWNS ─── */
+.field-shell button[aria-haspopup="listbox"],
+.field-shell select {
+  width: 100% !important;
+  min-height: 48px !important;
+  background: linear-gradient(180deg, #0e171d 0%, #0b1318 100%) !important;
+  border: 1.5px solid #2a3f4d !important;
+  border-radius: 12px !important;
+  color: #eef7fa !important;
+  font-family: "DM Sans", sans-serif !important;
+  font-size: 0.97rem !important;
+  font-weight: 600 !important;
+  padding: 0 12px !important;
+  cursor: pointer !important;
+  transition: border-color 0.15s, box-shadow 0.15s !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.03) !important;
+}
+
+.field-shell button[aria-haspopup="listbox"]:hover,
+.field-shell button[aria-haspopup="listbox"]:focus {
+  border-color: #3dcfbc !important;
+  box-shadow: 0 0 0 3px rgba(61,207,188,0.10), inset 0 1px 0 rgba(255,255,255,0.03) !important;
+  outline: none !important;
+}
+
+.field-shell [role="combobox"],
+.field-shell [role="textbox"] {
+  background: transparent !important;
+  box-shadow: none !important;
+  color: #eef7fa !important;
+}
+
+.field-shell [role="combobox"] *,
+.field-shell [role="textbox"] * {
+  color: #eef7fa !important;
+}
+
+.field-shell svg { color: #8ea5b4 !important; opacity: 0.9; }
+
+.field-shell ul[role="listbox"] {
+  background: #111a21 !important;
+  border: 1.5px solid #2b404d !important;
+  border-radius: var(--radius) !important;
+  box-shadow: var(--shadow-lg) !important;
+  overflow: hidden !important;
+}
+
+.field-shell li[role="option"] {
+  color: #eef7fa !important;
+  font-size: 0.93rem !important;
+  padding: 10px 14px !important;
+  transition: background 0.1s !important;
+}
+
+.field-shell li[role="option"]:hover,
+.field-shell li[role="option"][aria-selected="true"] {
+  background: rgba(61, 207, 188, 0.14) !important;
+  color: #92f1e4 !important;
+}
+
+/* ─── SLIDERS ─── */
+.slider-shell input[type="range"] {
+  -webkit-appearance: none !important;
+  appearance: none !important;
+  width: 100% !important;
+  height: 6px !important;
+  border-radius: 999px !important;
+  background: #2a3a46 !important;
+  border: none !important;
+  outline: none !important;
+  cursor: pointer !important;
+  accent-color: var(--accent) !important;
+}
+
+.slider-shell input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none !important;
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 50% !important;
+  background: var(--accent) !important;
+  border: 3px solid #091015 !important;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.45) !important;
+  cursor: pointer !important;
+  transition: transform 0.12s !important;
+}
+
+.slider-shell input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.2) !important;
+}
+
+.slider-shell input[type="range"]::-moz-range-thumb {
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 50% !important;
+  background: var(--accent) !important;
+  border: 3px solid #091015 !important;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.45) !important;
+  cursor: pointer !important;
+}
+
+.slider-shell .wrap { gap: 10px !important; }
+
+.slider-shell .wrap,
+.slider-shell .wrap > div,
+.slider-shell .wrap > span,
+.slider-shell .wrap > label {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.slider-shell input[type="number"] {
+  background: linear-gradient(180deg, #0e171d 0%, #0b1318 100%) !important;
+  border: 1.5px solid #2a3f4d !important;
+  border-radius: 10px !important;
+  color: #eef7fa !important;
+  font-size: 0.88rem !important;
+  font-family: "DM Mono", monospace !important;
+  font-weight: 600 !important;
+  padding: 4px 8px !important;
+  min-width: 60px !important;
+  text-align: center !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.03) !important;
+}
+
+/* ─── CHECKBOXES ─── */
+.checkbox-row { padding: 6px 0; }
+
+.checkbox-row .block {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.checkbox-row label {
+  font-size: 0.9rem !important;
+  color: #d7e2e9 !important;
+  gap: 10px !important;
+  cursor: pointer;
+}
+
+.checkbox-row input[type="checkbox"] {
+  accent-color: var(--accent) !important;
+}
+
+.checkbox-row input[type="checkbox"] {
+  width: 18px !important;
+  height: 18px !important;
+  border-radius: 5px !important;
+  border: 1.5px solid #44606f !important;
+  accent-color: var(--accent) !important;
+  cursor: pointer !important;
+}
+
+/* ─── AUDIO SHELLS ─── */
+.audio-stage { margin-top: 4px; }
+
+.audio-shell {
+  border-radius: var(--radius-lg);
+  border: 1px solid #223441;
+  background: linear-gradient(180deg, #0d151b 0%, #091116 100%);
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+
+.audio-shell .field-header { padding: 12px 16px 6px; }
+.audio-shell .field-body { padding: 0 12px 12px; }
+
+.audio-shell .field-body > .block,
+.audio-shell .field-body > div {
+  border-radius: var(--radius) !important;
+  overflow: hidden !important;
+}
+
+.audio-shell .field-title { color: #8cebdd !important; }
+.audio-shell .field-hint  { color: #8fa2b0 !important; }
+
+/* ─── STATUS BOXES ─── */
+.status-shell {
+  background: linear-gradient(180deg, #18232b 0%, #131d24 100%);
+  border: 1.5px solid #2a3b47;
+  border-radius: var(--radius);
+  padding: 10px 14px;
+}
+
+.status-shell .prose,
+.status-shell .prose * {
+  font-size: 0.88rem !important;
+  color: #9eb2bf !important;
+}
+
+.status-box {
+  border: 1.5px solid rgba(61, 207, 188, 0.24);
+  background: linear-gradient(180deg, rgba(61, 207, 188, 0.12) 0%, rgba(61, 207, 188, 0.08) 100%);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+}
+
+.status-box .prose,
+.status-box .prose * {
+  font-size: 0.88rem !important;
+  color: #d8fcf6 !important;
+  font-weight: 600 !important;
+}
+
+/* ─── ACCORDION ─── */
+.accordion-shell {
+  background: linear-gradient(180deg, #17232c, #111a21) !important;
+  border: 1.5px solid #2a3b47 !important;
+  border-radius: var(--radius) !important;
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.accordion-shell details,
+.accordion-shell .label-wrap,
+.accordion-shell .accordion-header {
+  background: transparent !important;
+}
+
+.accordion-shell summary,
+.accordion-shell .accordion-header button {
+  padding: 13px 16px !important;
+  font-weight: 600 !important;
+  font-size: 0.92rem !important;
+  color: #e7f1f6 !important;
+  border-radius: var(--radius) !important;
+}
+
+.accordion-shell .block {
+  background: transparent !important;
+  box-shadow: none !important;
+  border: none !important;
+}
+
+/* ─── BUTTONS ─── */
+.workspace-card button {
+  min-height: 46px !important;
+  font-weight: 600 !important;
+  font-size: 0.95rem !important;
+  border-radius: var(--radius-sm) !important;
+  letter-spacing: 0.01em !important;
+  transition: transform 0.12s, box-shadow 0.12s !important;
+  cursor: pointer !important;
+}
+
+.workspace-card button:hover { transform: translateY(-1px) !important; }
+.workspace-card button:active { transform: translateY(0) !important; }
+
+.button-inline { align-self: end; }
+
+.button-inline > .block,
+.button-inline > div {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.action-stack { gap: 10px !important; }
+
+#transcribe-btn {
+  background: linear-gradient(135deg, #1c3640 0%, #182830 100%) !important;
+  border: 1px solid rgba(132, 219, 208, 0.12) !important;
+  color: #f3fbfb !important;
+  box-shadow: 0 8px 22px rgba(0,0,0,0.30) !important;
+}
+
+#transcribe-btn:hover {
+  box-shadow: 0 6px 20px rgba(30,58,64,0.4) !important;
+}
+
+#generate-btn {
+  background: linear-gradient(135deg, #1ea08f 0%, #12786b 100%) !important;
+  border: 1px solid rgba(255,255,255,0.10) !important;
+  color: #fff !important;
+  box-shadow: 0 10px 28px rgba(12, 106, 96, 0.32) !important;
+}
+
+#generate-btn:hover {
+  box-shadow: 0 6px 24px rgba(13,107,100,0.48) !important;
+}
+
+#preview-btn {
+  background: linear-gradient(135deg, #d97c2f 0%, #a85717 100%) !important;
+  border: 1px solid rgba(255,255,255,0.08) !important;
+  color: #fff !important;
+  box-shadow: 0 10px 24px rgba(169, 87, 23, 0.30) !important;
+}
+
+#preview-btn:hover {
+  box-shadow: 0 6px 20px rgba(192,92,30,0.44) !important;
+}
+
+#reset-btn {
+  background: linear-gradient(180deg, #1a2630 0%, #141e26 100%) !important;
+  border: 1.5px solid #304652 !important;
+  color: #d8e4eb !important;
+  box-shadow: var(--shadow-sm) !important;
+}
+
+#reset-btn:hover {
+  border-color: #3dcfbc !important;
+  color: #8cebdd !important;
+  box-shadow: 0 8px 18px rgba(0,0,0,0.24) !important;
+}
+
+/* ─── FORM GAP ─── */
+.gradio-container .form { gap: 12px !important; }
+
+footer { display: none !important; }
+
+/* ─── RESPONSIVE ─── */
+@media (max-width: 1100px) {
+}
+
+@media (max-width: 900px) {
+  .gradio-container { padding: 16px 12px 32px !important; }
+  .hero-banner { padding: 26px 22px; }
+  .workspace-card { padding: 18px; }
+}
+"""
+
+
+def build_theme() -> gr.themes.Theme:
+    return gr.themes.Soft(
+        primary_hue="teal",
+        secondary_hue="orange",
+        neutral_hue="stone",
+        font=["DM Sans", "Avenir Next", "sans-serif"],
+    )
+
+
+def audio_markdown(path: str) -> str:
+    info = inspect_audio(path)
+    return (
+        f"- Path: `{info.path}`\n"
+        f"- Duration: `{info.duration_seconds:.2f}s`\n"
+        f"- Sample rate: `{info.sample_rate} Hz`\n"
+        f"- Channels: `{info.channels}`\n"
+        f"- RMS: `{info.rms_dbfs:.1f} dBFS`\n"
+        f"- Peak: `{info.peak_dbfs:.1f} dBFS`"
+    )
+
+
+def result_markdown(result: GenerationResult) -> str:
+    lines = [
+        f"- Output: `{result.output_path}`",
+        f"- Reference clip used: `{result.reference_path}`",
+        f"- Backend used: `{result.backend_used}`",
+        f"- Device used: `{result.device_used}`",
+        f"- Transcript used: `{result.reference_text}`",
+    ]
+    if result.note:
+        lines.append(f"- Note: {result.note}")
+    return "\n".join(lines)
+
+
+def on_reference_change(audio_path: str | None):
+    if not audio_path:
+        empty = "Upload or record a reference clip to begin."
+        return (
+            empty,
+            gr.update(value=0.0, minimum=0.0, maximum=30.0),
+            gr.update(value=30.0, minimum=0.0, maximum=30.0),
+            None,
+            "Reference clip ready for trimming once you upload audio.",
+        )
+
+    info = inspect_audio(audio_path)
+    duration = max(info.duration_seconds, 0.01)
+    status = (
+        f"Loaded `{info.path.name}`. "
+        f"Set a trim window, then preview or transcribe it."
+    )
+    return (
+        audio_markdown(audio_path),
+        gr.update(value=0.0, minimum=0.0, maximum=duration),
+        gr.update(value=duration, minimum=0.0, maximum=duration),
+        audio_path,
+        status,
+    )
+
+
+def preview_trim(audio_path: str | None, trim_start: float, trim_end: float):
+    if not audio_path:
+        raise gr.Error("Upload or record a reference clip first.")
+
+    prepared_path, prepared_info, was_trimmed = prepare_reference_audio(
+        ref_audio=audio_path,
+        start_seconds=trim_start,
+        end_seconds=trim_end,
+        output_stem="preview",
+    )
+    status = (
+        f"Previewing trimmed clip `{prepared_path.name}`."
+        if was_trimmed
+        else "Using the full reference clip."
+    )
+    summary = (
+        audio_markdown(str(prepared_path))
+        + f"\n\n### Active Window\n- Start: `{trim_start:.2f}s`\n- End: `{trim_end:.2f}s`\n"
+        + f"- Effective duration: `{prepared_info.duration_seconds:.2f}s`"
+    )
+    return str(prepared_path), summary, status
+
+
+def use_full_clip(audio_path: str | None):
+    if not audio_path:
+        raise gr.Error("Upload or record a reference clip first.")
+
+    info = inspect_audio(audio_path)
+    status = f"Reset to the full reference clip `{info.path.name}`."
+    return (
+        gr.update(value=0.0, minimum=0.0, maximum=info.duration_seconds),
+        gr.update(value=info.duration_seconds, minimum=0.0, maximum=info.duration_seconds),
+        audio_path,
+        audio_markdown(audio_path),
+        status,
+    )
+
+
+def transcribe_action(
+    audio_path: str | None,
+    trim_start: float,
+    trim_end: float,
+    language: str | None,
+    model_device: str,
+    asr_device: str,
+    asr_model: str,
+):
+    if not audio_path:
+        raise gr.Error("Upload or record a reference clip first.")
+
+    resolved_model_device = normalize_device_choice(model_device)
+    resolved_asr_device = (
+        get_default_asr_device(resolved_model_device)
+        if asr_device == "auto"
+        else normalize_device_choice(asr_device)
+    )
+    prepared_path, _, _ = prepare_reference_audio(
+        ref_audio=audio_path,
+        start_seconds=trim_start,
+        end_seconds=trim_end,
+        output_stem="transcript",
+    )
+    transcript = transcribe_reference(
+        ref_audio=prepared_path,
+        asr_model=asr_model,
+        asr_device=resolved_asr_device,
+        language=normalize_language(language),
+    )
+    status = f"Transcript ready from `{prepared_path.name}` on `{resolved_asr_device}`."
+    notification_message = f"Transcription finished for {prepared_path.name}."
+    return (
+        transcript,
+        str(prepared_path),
+        audio_markdown(str(prepared_path)),
+        status,
+        notification_message,
+    )
+
+
+def generate_action(
+    text: str,
+    audio_path: str | None,
+    trim_start: float,
+    trim_end: float,
+    ref_text: str | None,
+    language: str | None,
+    model_device: str,
+    asr_device: str,
+    asr_model: str,
+    output_stem: str | None,
+    num_step: int,
+    guidance_scale: float,
+    speed: float,
+    duration: float | None,
+    denoise: bool,
+    preprocess_prompt: bool,
+    postprocess_output: bool,
+):
+    if not audio_path:
+        raise gr.Error("Upload or record a reference clip first.")
+    if not text or not text.strip():
+        raise gr.Error("Enter the target text you want to synthesize.")
+
+    prepared_path, _, _ = prepare_reference_audio(
+        ref_audio=audio_path,
+        start_seconds=trim_start,
+        end_seconds=trim_end,
+        output_stem=output_stem or "reference",
+    )
+    result = generate_voice_clone(
+        text=text,
+        ref_audio=prepared_path,
+        ref_text=ref_text,
+        language=language,
+        device=model_device,
+        asr_device=asr_device,
+        asr_model=asr_model,
+        output_stem=output_stem,
+        speed=speed,
+        duration=duration,
+        num_step=int(num_step),
+        guidance_scale=float(guidance_scale),
+        denoise=denoise,
+        preprocess_prompt=preprocess_prompt,
+        postprocess_output=postprocess_output,
+    )
+    status = f"Generated `{result.output_path.name}` using `{result.device_used}`."
+    notification_message = f"Voice generation finished: {result.output_path.name}."
+    return (
+        str(result.output_path),
+        str(prepared_path),
+        audio_markdown(str(prepared_path)),
+        result.reference_text,
+        result_markdown(result),
+        status,
+        notification_message,
+    )
+
+
+def build_app() -> gr.Blocks:
+    with gr.Blocks(
+        title="Voice Clone Studio",
+        fill_width=True,
+    ) as demo:
+        with gr.Column(elem_id="studio-shell", elem_classes=["workspace-stack"]):
+            gr.HTML(
+                """
+<div class="studio-bar">Voice Clone Studio</div>
+"""
+            )
+
+            with gr.Row(equal_height=False):
+                with gr.Column(scale=4, elem_classes=["workspace-card", "workspace-stack"]):
+                    gr.HTML(
+                        """
+<div class="section-label">Reference Lab</div>
+<h2 class="section-title">Reference Clip</h2>
+"""
+                    )
+                    with gr.Group(elem_classes=["audio-stage", "audio-shell"]):
+                        gr.HTML(
+                            f'<div class="field-header">{field_header("Reference Audio", "Upload or record a source clip.")}</div>'
+                        )
+                        with gr.Group(elem_classes=["field-body"]):
+                            ref_audio = gr.Audio(
+                                sources=["upload", "microphone"],
+                                type="filepath",
+                                editable=True,
+                                show_label=False,
+                                container=False,
+                                waveform_options=gr.WaveformOptions(
+                                    waveform_color="#c46b2d",
+                                    waveform_progress_color="#0f766e",
+                                    trim_region_color="rgba(15, 118, 110, 0.22)",
+                                    sample_rate=24000,
+                                ),
+                            )
+                    with gr.Accordion(
+                        "Clip Details",
+                        open=False,
+                        elem_classes=["accordion-shell"],
+                    ):
+                        clip_summary = gr.Markdown(
+                            "Upload or record a reference clip to begin."
+                        )
+                    with gr.Row():
+                        with gr.Group(elem_classes=["slider-shell", "tight"]):
+                            gr.HTML(field_header("Trim Start", "Seconds"))
+                            trim_start = gr.Slider(
+                                minimum=0.0,
+                                maximum=30.0,
+                                value=0.0,
+                                step=0.05,
+                                show_label=False,
+                                container=False,
+                            )
+                        with gr.Group(elem_classes=["slider-shell", "tight"]):
+                            gr.HTML(field_header("Trim End", "Seconds"))
+                            trim_end = gr.Slider(
+                                minimum=0.0,
+                                maximum=30.0,
+                                value=30.0,
+                                step=0.05,
+                                show_label=False,
+                                container=False,
+                            )
+                    with gr.Row():
+                        preview_btn = gr.Button(
+                            "Preview Active Trim",
+                            variant="secondary",
+                            size="lg",
+                            elem_id="preview-btn",
+                            elem_classes=["button-inline"],
+                        )
+                        reset_btn = gr.Button(
+                            "Reset To Full Clip",
+                            variant="secondary",
+                            size="lg",
+                            elem_id="reset-btn",
+                            elem_classes=["button-inline"],
+                        )
+                    with gr.Group(elem_classes=["audio-stage", "audio-shell"]):
+                        gr.HTML(
+                            f'<div class="field-header">{field_header("Active Reference Clip", "This is the exact clip used for transcription and generation.")}</div>'
+                        )
+                        with gr.Group(elem_classes=["field-body"]):
+                            active_clip = gr.Audio(
+                                type="filepath",
+                                interactive=False,
+                                show_label=False,
+                                container=False,
+                                waveform_options=gr.WaveformOptions(
+                                    waveform_color="#0f766e",
+                                    waveform_progress_color="#c46b2d",
+                                    sample_rate=24000,
+                                ),
+                            )
+                    clip_status = gr.Markdown(
+                        "Status: waiting for a reference clip.",
+                        elem_classes=["status-box", "status-shell"],
+                    )
+
+                with gr.Column(scale=4, elem_classes=["workspace-card", "workspace-stack"]):
+                    gr.HTML(
+                        """
+<div class="section-label">Transcript + Session</div>
+<h2 class="section-title">Transcript And Runtime</h2>
+"""
+                    )
+                    with gr.Row():
+                        with gr.Group(elem_classes=["field-shell", "tight", "single-line-field"]):
+                            gr.HTML(field_header("Language"))
+                            language = gr.Dropdown(
+                                choices=LANGUAGE_CHOICES,
+                                value="Auto",
+                                allow_custom_value=True,
+                                show_label=False,
+                                container=False,
+                            )
+                        with gr.Group(elem_classes=["field-shell", "tight", "single-line-field"]):
+                            gr.HTML(field_header("Output Name"))
+                            output_stem = gr.Textbox(
+                                placeholder="uzbek-voice-clone",
+                                show_label=False,
+                                container=False,
+                            )
+                    with gr.Row():
+                        with gr.Group(elem_classes=["field-shell", "tight", "single-line-field"]):
+                            gr.HTML(field_header("Generation Device"))
+                            model_device = gr.Dropdown(
+                                choices=DEVICE_CHOICES,
+                                value="auto",
+                                show_label=False,
+                                container=False,
+                            )
+                        with gr.Group(elem_classes=["field-shell", "tight", "single-line-field"]):
+                            gr.HTML(field_header("ASR Device"))
+                            asr_device = gr.Dropdown(
+                                choices=DEVICE_CHOICES,
+                                value="auto",
+                                show_label=False,
+                                container=False,
+                            )
+                        with gr.Group(elem_classes=["field-shell", "tight", "single-line-field"]):
+                            gr.HTML(
+                                field_header(
+                                    "ASR Model",
+                                    "Select the recognizer for auto transcript.",
+                                )
+                            )
+                            asr_model = gr.Dropdown(
+                                choices=ASR_MODEL_CHOICES,
+                                value=ASR_MODEL_CHOICES[0],
+                                show_label=False,
+                                container=False,
+                            )
+                    with gr.Group(elem_classes=["field-shell", "long-form-field"]):
+                        gr.HTML(field_header("Reference Transcript"))
+                        ref_text = gr.Textbox(
+                            lines=5,
+                            placeholder="Paste the exact words spoken in the active clip for the best cloning quality.",
+                            show_label=False,
+                            container=False,
+                            elem_classes=["short-text"],
+                        )
+                    transcribe_btn = gr.Button(
+                        "Transcribe Active Trim",
+                        variant="secondary",
+                        size="lg",
+                        elem_id="transcribe-btn",
+                        elem_classes=["button-inline"],
+                    )
+                    transcript_status = gr.Markdown(
+                        "Transcript: use the button above to fill this from the active trim.",
+                        elem_classes=["status-box", "status-shell"],
+                    )
+
+                with gr.Column(scale=4, elem_classes=["workspace-stack"]):
+                    with gr.Column(elem_classes=["workspace-card", "workspace-stack"]):
+                            gr.HTML(
+                                """
+<div class="section-label">Render</div>
+<h2 class="section-title">Synthesis</h2>
+"""
+                            )
+                            with gr.Group(elem_classes=["field-shell", "long-form-field"]):
+                                gr.HTML(field_header("Target Text"))
+                                target_text = gr.Textbox(
+                                    lines=8,
+                                    placeholder="Write the sentence you want the cloned voice to speak.",
+                                    show_label=False,
+                                    container=False,
+                                )
+
+                            with gr.Accordion(
+                                "Advanced Controls",
+                                open=False,
+                                elem_classes=["accordion-shell"],
+                            ):
+                                with gr.Row():
+                                    with gr.Group(elem_classes=["slider-shell"]):
+                                        gr.HTML(field_header("Decoding Steps"))
+                                        num_step = gr.Slider(
+                                            minimum=8,
+                                            maximum=48,
+                                            value=32,
+                                            step=1,
+                                            show_label=False,
+                                            container=False,
+                                        )
+                                    with gr.Group(elem_classes=["slider-shell"]):
+                                        gr.HTML(field_header("Guidance Scale"))
+                                        guidance_scale = gr.Slider(
+                                            minimum=0.0,
+                                            maximum=4.0,
+                                            value=2.0,
+                                            step=0.1,
+                                            show_label=False,
+                                            container=False,
+                                        )
+                                with gr.Row():
+                                    with gr.Group(elem_classes=["slider-shell"]):
+                                        gr.HTML(field_header("Speech Speed"))
+                                        speed = gr.Slider(
+                                            minimum=0.7,
+                                            maximum=1.4,
+                                            value=1.0,
+                                            step=0.05,
+                                            show_label=False,
+                                            container=False,
+                                        )
+                                    with gr.Group(elem_classes=["field-shell", "single-line-field"]):
+                                        gr.HTML(field_header("Fixed Duration", "Optional seconds"))
+                                        duration = gr.Number(
+                                            value=None,
+                                            precision=2,
+                                            minimum=0,
+                                            placeholder="Optional seconds",
+                                            show_label=False,
+                                            container=False,
+                                        )
+                                with gr.Row():
+                                    with gr.Group(elem_classes=["checkbox-row"]):
+                                        denoise = gr.Checkbox(value=True, label="Denoise Prompt")
+                                    with gr.Group(elem_classes=["checkbox-row"]):
+                                        preprocess_prompt = gr.Checkbox(
+                                            value=True,
+                                            label="Preprocess Reference Audio",
+                                        )
+                                    with gr.Group(elem_classes=["checkbox-row"]):
+                                        postprocess_output = gr.Checkbox(
+                                            value=True,
+                                            label="Postprocess Output",
+                                        )
+
+                            generate_btn = gr.Button(
+                                "Generate Voice Clone",
+                                variant="primary",
+                                size="lg",
+                                elem_id="generate-btn",
+                                elem_classes=["primary-action"],
+                            )
+
+                    with gr.Column(elem_classes=["workspace-card", "workspace-stack"]):
+                        gr.HTML(
+                            """
+<div class="section-label">Output</div>
+<h2 class="section-title">Result</h2>
+"""
+                        )
+                        with gr.Group(elem_classes=["audio-stage", "audio-shell"]):
+                            gr.HTML(
+                                f'<div class="field-header">{field_header("Generated Output", "Listen here after each generation run.")}</div>'
+                            )
+                            with gr.Group(elem_classes=["field-body"]):
+                                output_audio = gr.Audio(
+                                    type="filepath",
+                                    interactive=False,
+                                    show_label=False,
+                                    container=False,
+                                    waveform_options=gr.WaveformOptions(
+                                        waveform_color="#0f766e",
+                                        waveform_progress_color="#c46b2d",
+                                        sample_rate=24000,
+                                    ),
+                                )
+                        with gr.Accordion(
+                            "Generation Summary",
+                            open=False,
+                            elem_classes=["accordion-shell"],
+                        ):
+                            result_summary = gr.Markdown(
+                                "Your generated output summary will appear here.",
+                                elem_classes=["status-box", "status-shell"],
+                            )
+                        run_status = gr.Markdown(
+                            f"Environment: best detected device is `{get_best_device()}`.",
+                            elem_classes=["status-box", "status-shell"],
+                        )
+            notification_event = gr.Textbox(
+                value="",
+                visible=False,
+                container=False,
+                show_label=False,
+            )
+
+        ref_audio.change(
+            on_reference_change,
+            inputs=[ref_audio],
+            outputs=[clip_summary, trim_start, trim_end, active_clip, clip_status],
+        )
+        preview_btn.click(
+            preview_trim,
+            inputs=[ref_audio, trim_start, trim_end],
+            outputs=[active_clip, clip_summary, clip_status],
+            js="""(audioPath, trimStart, trimEnd) => {
+                if (window.voiceCloneStudio) {
+                    return window.voiceCloneStudio.normalizePreviewInputs(audioPath, trimStart, trimEnd);
+                }
+                return [audioPath, trimStart, trimEnd];
+            }""",
+        )
+        reset_btn.click(
+            use_full_clip,
+            inputs=[ref_audio],
+            outputs=[trim_start, trim_end, active_clip, clip_summary, clip_status],
+        )
+        transcribe_btn.click(
+            transcribe_action,
+            inputs=[
+                ref_audio,
+                trim_start,
+                trim_end,
+                language,
+                model_device,
+                asr_device,
+                asr_model,
+            ],
+            outputs=[ref_text, active_clip, clip_summary, transcript_status, notification_event],
+            js="""async (audioPath, trimStart, trimEnd, language, modelDevice, asrDevice, asrModel) => {
+                if (window.voiceCloneStudio) {
+                    return await window.voiceCloneStudio.normalizeTranscribeInputs(
+                        audioPath,
+                        trimStart,
+                        trimEnd,
+                        language,
+                        modelDevice,
+                        asrDevice,
+                        asrModel,
+                    );
+                }
+                return [audioPath, trimStart, trimEnd, language, modelDevice, asrDevice, asrModel];
+            }""",
+        )
+        generate_btn.click(
+            generate_action,
+            inputs=[
+                target_text,
+                ref_audio,
+                trim_start,
+                trim_end,
+                ref_text,
+                language,
+                model_device,
+                asr_device,
+                asr_model,
+                output_stem,
+                num_step,
+                guidance_scale,
+                speed,
+                duration,
+                denoise,
+                preprocess_prompt,
+                postprocess_output,
+            ],
+            outputs=[
+                output_audio,
+                active_clip,
+                clip_summary,
+                ref_text,
+                result_summary,
+                run_status,
+                notification_event,
+            ],
+            js="""async (
+                text,
+                audioPath,
+                trimStart,
+                trimEnd,
+                refText,
+                language,
+                modelDevice,
+                asrDevice,
+                asrModel,
+                outputStem,
+                numStep,
+                guidanceScale,
+                speed,
+                duration,
+                denoise,
+                preprocessPrompt,
+                postprocessOutput
+            ) => {
+                if (window.voiceCloneStudio) {
+                    return await window.voiceCloneStudio.normalizeGenerateInputs(
+                        text,
+                        audioPath,
+                        trimStart,
+                        trimEnd,
+                        refText,
+                        language,
+                        modelDevice,
+                        asrDevice,
+                        asrModel,
+                        outputStem,
+                        numStep,
+                        guidanceScale,
+                        speed,
+                        duration,
+                        denoise,
+                        preprocessPrompt,
+                        postprocessOutput,
+                    );
+                }
+                return [
+                    text,
+                    audioPath,
+                    trimStart,
+                    trimEnd,
+                    refText,
+                    language,
+                    modelDevice,
+                    asrDevice,
+                    asrModel,
+                    outputStem,
+                    numStep,
+                    guidanceScale,
+                    speed,
+                    duration,
+                    denoise,
+                    preprocessPrompt,
+                    postprocessOutput,
+                ];
+            }""",
+        )
+        notification_event.change(
+            None,
+            [notification_event],
+            None,
+            js="""async (message) => {
+                if (window.voiceCloneStudio) {
+                    return await window.voiceCloneStudio.maybeNotify(message);
+                }
+                return [];
+            }""",
+            queue=False,
+            show_progress="hidden",
+        )
+
+    return demo
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Launch the Voice Clone Studio GUI.")
+    parser.add_argument("--host", default="127.0.0.1", help="Host interface.")
+    parser.add_argument("--port", type=int, default=7860, help="Port to bind.")
+    parser.add_argument(
+        "--share",
+        action="store_true",
+        default=False,
+        help="Create a public Gradio share link.",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    args = parse_args()
+    app = build_app()
+    app.launch(
+        server_name=args.host,
+        server_port=args.port,
+        share=args.share,
+        theme=build_theme(),
+        css=APP_CSS,
+        head=NOTIFICATION_HEAD,
+    )
+
+
+if __name__ == "__main__":
+    main()

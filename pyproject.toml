@@ -1,0 +1,20 @@
+[project]
+name = "voiceclonning"
+version = "0.1.0"
+description = "Local OmniVoice voice cloning studio with GUI trim tools"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "gradio>=6.11.0",
+    "omnivoice",
+    "speechbrain>=1.0.3",
+    "soundfile>=0.13.1",
+    "torchcodec>=0.11.0",
+]
+
+[project.scripts]
+voiceclone-cli = "main:main"
+voiceclone-gui = "app:main"
+
+[tool.uv.sources]
+omnivoice = { git = "https://github.com/k2-fsa/OmniVoice.git" }
