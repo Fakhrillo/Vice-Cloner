@@ -47,6 +47,10 @@ def field_header(title: str, hint: str | None = None) -> str:
     return f'<div class="field-title">{title}</div>{hint_html}'
 
 
+def section_header(label: str, title: str) -> str:
+    return f'<div class="section-label">{label}</div><h2 class="section-title">{title}</h2>'
+
+
 NOTIFICATION_HEAD = """
 <script>
 window.voiceCloneStudio = window.voiceCloneStudio || {
@@ -257,6 +261,17 @@ body,
   box-shadow: var(--shadow-sm);
 }
 
+@keyframes fade-up-card {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* ─── SECTION LABELS ─── */
 .section-label {
   font-family: "DM Mono", monospace;
@@ -269,7 +284,7 @@ body,
 }
 
 .section-title {
-  font-size: 1.45rem;
+  font-size: 1.35rem;
   font-weight: 700;
   line-height: 1.1;
   margin: 0 0 6px;
@@ -290,9 +305,11 @@ body,
   border: 1px solid rgba(90, 122, 140, 0.22);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow);
-  padding: 24px;
+  padding: 20px;
   position: relative;
   overflow: hidden;
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  animation: fade-up-card 0.36s ease both;
 }
 
 .workspace-card::before {
@@ -304,7 +321,44 @@ body,
   pointer-events: none;
 }
 
+.reference-card::before {
+  background: linear-gradient(90deg, rgba(255, 154, 77, 0.44), rgba(61, 207, 188, 0.20));
+}
+
+.session-card::before {
+  background: linear-gradient(90deg, rgba(61, 207, 188, 0.40), rgba(255, 255, 255, 0.06));
+}
+
+.render-card::before {
+  background: linear-gradient(90deg, rgba(61, 207, 188, 0.55), rgba(61, 207, 188, 0.10));
+}
+
 .workspace-stack { gap: 16px !important; }
+
+.layout-main > .column:nth-child(1) .workspace-card,
+.layout-main > .column:nth-child(1).workspace-card {
+  animation-delay: 0.03s;
+}
+
+.layout-main > .column:nth-child(2) .workspace-card,
+.layout-main > .column:nth-child(2).workspace-card {
+  animation-delay: 0.08s;
+}
+
+.layout-main > .column:nth-child(3) .workspace-card,
+.layout-main > .column:nth-child(3).workspace-card {
+  animation-delay: 0.13s;
+}
+
+.layout-main {
+  align-items: start !important;
+  gap: 16px !important;
+}
+
+.result-stack {
+  position: sticky;
+  top: 18px;
+}
 
 .workspace-card label,
 .workspace-card .prose,
@@ -317,6 +371,12 @@ body,
   color: var(--text) !important;
 }
 
+.workspace-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(106, 147, 168, 0.28);
+  box-shadow: 0 22px 44px rgba(0,0,0,0.34);
+}
+
 /* ─── FIELD SHELLS ─── */
 .field-shell,
 .slider-shell,
@@ -325,9 +385,15 @@ body,
   background: linear-gradient(180deg, #16222b 0%, #121c24 100%);
   border: 1.5px solid #263744;
   border-radius: var(--radius);
-  padding: 14px 16px;
+  padding: 12px 14px;
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.03), 0 10px 28px rgba(0,0,0,0.22);
   transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.field-shell:hover,
+.slider-shell:hover,
+.accordion-shell:hover {
+  border-color: #304654;
 }
 
 .field-shell:focus-within,
@@ -389,7 +455,7 @@ body,
 
 .field-hint {
   color: #90a6b4;
-  font-size: 0.82rem;
+  font-size: 0.79rem;
   font-weight: 500;
   line-height: 1.45;
   margin-bottom: 10px;
@@ -426,7 +492,7 @@ body,
 }
 
 .field-shell textarea {
-  min-height: 140px !important;
+  min-height: 128px !important;
   padding: 12px !important;
   line-height: 1.6 !important;
   resize: vertical !important;
@@ -447,7 +513,7 @@ body,
 
 .long-form-field textarea,
 .short-text textarea {
-  min-height: 108px !important;
+  min-height: 92px !important;
 }
 
 .field-shell textarea::placeholder,
@@ -521,9 +587,9 @@ body,
   -webkit-appearance: none !important;
   appearance: none !important;
   width: 100% !important;
-  height: 6px !important;
+  height: 4px !important;
   border-radius: 999px !important;
-  background: #2a3a46 !important;
+  background: linear-gradient(90deg, rgba(61, 207, 188, 0.65), rgba(61, 207, 188, 0.15)) !important;
   border: none !important;
   outline: none !important;
   cursor: pointer !important;
@@ -532,31 +598,31 @@ body,
 
 .slider-shell input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none !important;
-  width: 22px !important;
-  height: 22px !important;
+  width: 18px !important;
+  height: 18px !important;
   border-radius: 50% !important;
-  background: var(--accent) !important;
-  border: 3px solid #091015 !important;
-  box-shadow: 0 2px 10px rgba(0,0,0,0.45) !important;
+  background: linear-gradient(180deg, #96fff0 0%, #3dcfbc 100%) !important;
+  border: 2px solid #091015 !important;
+  box-shadow: 0 3px 12px rgba(0,0,0,0.45), 0 0 0 3px rgba(61,207,188,0.12) !important;
   cursor: pointer !important;
   transition: transform 0.12s !important;
 }
 
 .slider-shell input[type="range"]::-webkit-slider-thumb:hover {
-  transform: scale(1.2) !important;
+  transform: scale(1.14) !important;
 }
 
 .slider-shell input[type="range"]::-moz-range-thumb {
-  width: 22px !important;
-  height: 22px !important;
+  width: 18px !important;
+  height: 18px !important;
   border-radius: 50% !important;
-  background: var(--accent) !important;
-  border: 3px solid #091015 !important;
-  box-shadow: 0 2px 10px rgba(0,0,0,0.45) !important;
+  background: linear-gradient(180deg, #96fff0 0%, #3dcfbc 100%) !important;
+  border: 2px solid #091015 !important;
+  box-shadow: 0 3px 12px rgba(0,0,0,0.45), 0 0 0 3px rgba(61,207,188,0.12) !important;
   cursor: pointer !important;
 }
 
-.slider-shell .wrap { gap: 10px !important; }
+.slider-shell .wrap { gap: 8px !important; }
 
 .slider-shell .wrap,
 .slider-shell .wrap > div,
@@ -615,18 +681,100 @@ body,
 .audio-shell {
   border-radius: var(--radius-lg);
   border: 1px solid #223441;
-  background: linear-gradient(180deg, #0d151b 0%, #091116 100%);
+  background: linear-gradient(180deg, #0f171d 0%, #0a1217 100%);
   overflow: hidden;
   box-shadow: var(--shadow);
+  position: relative;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
 }
 
-.audio-shell .field-header { padding: 12px 16px 6px; }
+.audio-shell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(255,255,255,0.03), transparent 28%);
+}
+
+.audio-shell .field-header {
+  padding: 12px 16px 8px;
+  border-bottom: 1px solid rgba(255,255,255,0.05);
+}
 .audio-shell .field-body { padding: 0 12px 12px; }
+
+.audio-shell:hover {
+  border-color: rgba(61, 207, 188, 0.18);
+  box-shadow: 0 20px 36px rgba(0,0,0,0.30);
+}
 
 .audio-shell .field-body > .block,
 .audio-shell .field-body > div {
   border-radius: var(--radius) !important;
   overflow: hidden !important;
+  border: 1px solid rgba(255,255,255,0.05) !important;
+  background: linear-gradient(180deg, rgba(12, 21, 27, 0.96), rgba(9, 16, 21, 0.96)) !important;
+}
+
+.audio-shell .field-body audio {
+  width: 100% !important;
+  min-height: 38px;
+  border-radius: 12px;
+  background: rgba(8, 14, 18, 0.88);
+  filter: saturate(1.05) contrast(1.04);
+}
+
+.audio-shell .field-body button {
+  border-radius: 10px !important;
+}
+
+.audio-shell .field-body [data-testid="block-audio"] button,
+.audio-shell .field-body [class*="record"] button,
+.audio-shell .field-body [class*="upload"] button {
+  background: linear-gradient(180deg, rgba(23, 39, 47, 0.96), rgba(16, 28, 34, 0.96)) !important;
+  border: 1px solid rgba(98, 132, 149, 0.22) !important;
+  color: #dff2f0 !important;
+  box-shadow: 0 8px 20px rgba(0,0,0,0.20) !important;
+}
+
+.audio-shell .field-body [data-testid="block-audio"] button:hover,
+.audio-shell .field-body [class*="record"] button:hover,
+.audio-shell .field-body [class*="upload"] button:hover {
+  border-color: rgba(61, 207, 188, 0.30) !important;
+  color: #ffffff !important;
+}
+
+.audio-shell .field-body [class*="drop"],
+.audio-shell .field-body [class*="upload"],
+.audio-shell .field-body [class*="empty"],
+.audio-shell .field-body [data-testid="block-audio"] {
+  background: linear-gradient(180deg, rgba(13, 22, 28, 0.94), rgba(9, 16, 21, 0.98)) !important;
+}
+
+.audio-shell .field-body [class*="drop"] {
+  border: 1px dashed rgba(61, 207, 188, 0.20) !important;
+}
+
+.compact-audio .field-header {
+  padding: 10px 14px 8px;
+}
+
+.compact-audio .field-body {
+  padding: 0 10px 10px;
+}
+
+.result-audio-shell {
+  border-color: rgba(61, 207, 188, 0.22);
+  box-shadow: 0 18px 34px rgba(0,0,0,0.30), inset 0 1px 0 rgba(255,255,255,0.03);
+}
+
+.result-audio-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 100%;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(61, 207, 188, 0.65), rgba(255, 154, 77, 0.42));
+  pointer-events: none;
 }
 
 .audio-shell .field-title { color: #8cebdd !important; }
@@ -637,7 +785,7 @@ body,
   background: linear-gradient(180deg, #18232b 0%, #131d24 100%);
   border: 1.5px solid #2a3b47;
   border-radius: var(--radius);
-  padding: 10px 14px;
+  padding: 9px 12px;
 }
 
 .status-shell .prose,
@@ -650,7 +798,7 @@ body,
   border: 1.5px solid rgba(61, 207, 188, 0.24);
   background: linear-gradient(180deg, rgba(61, 207, 188, 0.12) 0%, rgba(61, 207, 188, 0.08) 100%);
   border-radius: var(--radius);
-  padding: 10px 14px;
+  padding: 9px 12px;
 }
 
 .status-box .prose,
@@ -667,6 +815,7 @@ body,
   border-radius: var(--radius) !important;
   padding: 0 !important;
   overflow: hidden;
+  margin-top: -2px;
 }
 
 .accordion-shell details,
@@ -677,11 +826,54 @@ body,
 
 .accordion-shell summary,
 .accordion-shell .accordion-header button {
-  padding: 13px 16px !important;
+  padding: 10px 80px 10px 16px !important;
   font-weight: 600 !important;
   font-size: 0.92rem !important;
   color: #e7f1f6 !important;
   border-radius: var(--radius) !important;
+  min-height: 46px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  line-height: 1.2 !important;
+  text-align: center !important;
+  position: relative !important;
+}
+
+.accordion-shell summary::after,
+.accordion-shell .accordion-header button::after {
+  content: "";
+  position: absolute;
+  right: 28px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid #8fb1be;
+  border-bottom: 2px solid #8fb1be;
+  transform: translateY(-60%) rotate(45deg);
+  transition: transform 0.14s ease, border-color 0.14s ease;
+  pointer-events: none;
+}
+
+.accordion-shell .label-wrap,
+.accordion-shell summary > span,
+.accordion-shell .accordion-header button > span {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  line-height: 1.2 !important;
+  width: 100% !important;
+  text-align: center !important;
+}
+
+.accordion-shell summary svg,
+.accordion-shell .accordion-header button svg {
+  display: none !important;
+}
+
+.accordion-shell details[open] > summary::after,
+.accordion-shell .accordion-header button[aria-expanded="true"]::after {
+  transform: translateY(-35%) rotate(225deg);
 }
 
 .accordion-shell .block {
@@ -690,21 +882,118 @@ body,
   border: none !important;
 }
 
+.summary-console {
+  border: 1px solid rgba(61, 207, 188, 0.18);
+  background:
+    linear-gradient(180deg, rgba(6, 19, 25, 0.96), rgba(10, 22, 29, 0.98)) !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.03);
+}
+
+.summary-console .prose,
+.summary-console .prose * {
+  font-family: "DM Mono", monospace !important;
+  font-size: 0.82rem !important;
+  line-height: 1.55 !important;
+  color: #cde6e2 !important;
+}
+
+.summary-console code {
+  background: rgba(255,255,255,0.06) !important;
+  border-radius: 6px !important;
+  padding: 1px 5px !important;
+}
+
+.summary-console .prose ul {
+  margin: 0 !important;
+  padding-left: 1.1rem !important;
+}
+
+.summary-console .prose li + li {
+  margin-top: 0.38rem !important;
+}
+
+.output-card {
+  background: linear-gradient(180deg, rgba(16, 26, 31, 0.98), rgba(9, 16, 21, 0.98));
+}
+
+.output-card::before {
+  background: linear-gradient(90deg, rgba(61, 207, 188, 0.55), rgba(61, 207, 188, 0.12));
+}
+
+.section-meta {
+  margin-top: -2px;
+}
+
+.section-meta .prose,
+.section-meta .prose * {
+  font-size: 0.83rem !important;
+  color: #b9cbd5 !important;
+}
+
+.console-status {
+  border-color: rgba(255,255,255,0.08) !important;
+  background: linear-gradient(180deg, rgba(13, 21, 27, 0.94), rgba(10, 17, 22, 0.94)) !important;
+}
+
+.console-status .prose,
+.console-status .prose * {
+  font-family: "DM Mono", monospace !important;
+  font-size: 0.8rem !important;
+  letter-spacing: 0.01em;
+  color: #9cb1bd !important;
+  font-weight: 500 !important;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(10, 18, 23, 0.92);
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(61, 207, 188, 0.34), rgba(61, 207, 188, 0.18));
+  border-radius: 999px;
+  border: 2px solid rgba(10, 18, 23, 0.92);
+}
+
 /* ─── BUTTONS ─── */
 .workspace-card button {
-  min-height: 46px !important;
+  min-height: 42px !important;
   font-weight: 600 !important;
-  font-size: 0.95rem !important;
+  font-size: 0.92rem !important;
   border-radius: var(--radius-sm) !important;
   letter-spacing: 0.01em !important;
-  transition: transform 0.12s, box-shadow 0.12s !important;
+  transition: transform 0.12s, box-shadow 0.12s, border-color 0.12s !important;
   cursor: pointer !important;
+  position: relative;
+  overflow: hidden;
 }
 
 .workspace-card button:hover { transform: translateY(-1px) !important; }
 .workspace-card button:active { transform: translateY(0) !important; }
 
+.workspace-card button::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 -120%;
+  width: 44%;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.16), transparent);
+  transform: skewX(-18deg);
+  transition: left 0.32s ease;
+}
+
+.workspace-card button:hover::after {
+  left: 132%;
+}
+
 .button-inline { align-self: end; }
+
+.button-row-tight {
+  gap: 10px !important;
+}
 
 .button-inline > .block,
 .button-inline > div {
@@ -731,6 +1020,7 @@ body,
   border: 1px solid rgba(255,255,255,0.10) !important;
   color: #fff !important;
   box-shadow: 0 10px 28px rgba(12, 106, 96, 0.32) !important;
+  letter-spacing: 0.015em !important;
 }
 
 #generate-btn:hover {
@@ -768,11 +1058,17 @@ footer { display: none !important; }
 
 /* ─── RESPONSIVE ─── */
 @media (max-width: 1100px) {
+  .result-stack {
+    position: static;
+  }
+
+  .workspace-card:hover {
+    transform: none;
+  }
 }
 
 @media (max-width: 900px) {
   .gradio-container { padding: 16px 12px 32px !important; }
-  .hero-banner { padding: 26px 22px; }
   .workspace-card { padding: 18px; }
 }
 """
@@ -832,6 +1128,26 @@ def on_synthesis_mode_change(mode: str):
         "design": "Generate Designed Voice",
         "auto": "Generate Auto Voice",
     }.get(resolved_mode, "Generate Audio")
+    mode_summary = {
+        "clone": "Clone mode uses the trimmed reference clip and transcript to match a speaker.",
+        "design": "Design mode uses a style instruction instead of a reference clip.",
+        "auto": "Auto mode generates speech without a reference clip or style instruction.",
+    }.get(resolved_mode, "Select a synthesis mode.")
+    session_header_html = {
+        "clone": section_header("Transcript + Session", "Transcript And Runtime"),
+        "design": section_header("Session", "Language And Runtime"),
+        "auto": section_header("Session", "Language And Runtime"),
+    }.get(resolved_mode, section_header("Session", "Language And Runtime"))
+    synthesis_header_html = {
+        "clone": section_header("Render", "Voice Clone"),
+        "design": section_header("Render", "Voice Design"),
+        "auto": section_header("Render", "Auto Voice"),
+    }.get(resolved_mode, section_header("Render", "Synthesis"))
+    target_placeholder = {
+        "clone": "Write the sentence you want the cloned voice to speak.",
+        "design": "Write the sentence you want OmniVoice to render with the designed voice.",
+        "auto": "Write the sentence you want OmniVoice to speak with its default voice.",
+    }.get(resolved_mode, "Write the sentence you want to synthesize.")
     transcript_message = (
         "Transcript: use the button above to fill this from the active trim."
         if is_clone
@@ -848,6 +1164,10 @@ def on_synthesis_mode_change(mode: str):
         gr.update(visible=is_clone),
         gr.update(visible=is_design),
         gr.update(visible=is_design),
+        gr.update(value=session_header_html),
+        gr.update(value=mode_summary),
+        gr.update(value=synthesis_header_html),
+        gr.update(placeholder=target_placeholder),
         gr.update(value=generate_label),
         transcript_message,
         clip_message,
@@ -1040,14 +1360,8 @@ def build_app() -> gr.Blocks:
         fill_width=True,
     ) as demo:
         with gr.Column(elem_id="studio-shell", elem_classes=["workspace-stack"]):
-            gr.HTML(
-                """
-<div class="studio-bar">Voice Clone Studio</div>
-"""
-            )
-
-            with gr.Row(equal_height=False):
-                with gr.Column(scale=4, elem_classes=["workspace-card", "workspace-stack"]) as reference_column:
+            with gr.Row(equal_height=False, elem_classes=["layout-main"]):
+                with gr.Column(scale=4, elem_classes=["workspace-card", "workspace-stack", "reference-card"]) as reference_column:
                     gr.HTML(
                         """
 <div class="section-label">Reference Lab</div>
@@ -1116,7 +1430,7 @@ def build_app() -> gr.Blocks:
                             elem_id="reset-btn",
                             elem_classes=["button-inline"],
                         )
-                    with gr.Group(elem_classes=["audio-stage", "audio-shell"]):
+                    with gr.Group(elem_classes=["audio-stage", "audio-shell", "compact-audio"]):
                         gr.HTML(
                             f'<div class="field-header">{field_header("Active Reference Clip", "This is the exact clip used for transcription and generation.")}</div>'
                         )
@@ -1137,12 +1451,9 @@ def build_app() -> gr.Blocks:
                         elem_classes=["status-box", "status-shell"],
                     )
 
-                with gr.Column(scale=4, elem_classes=["workspace-card", "workspace-stack"]):
-                    gr.HTML(
-                        """
-<div class="section-label">Transcript + Session</div>
-<h2 class="section-title">Transcript And Runtime</h2>
-"""
+                with gr.Column(scale=4, elem_classes=["workspace-card", "workspace-stack", "session-card"]):
+                    session_header_component = gr.HTML(
+                        section_header("Transcript + Session", "Transcript And Runtime")
                     )
                     with gr.Row():
                         with gr.Group(elem_classes=["field-shell", "tight", "single-line-field"]):
@@ -1169,6 +1480,10 @@ def build_app() -> gr.Blocks:
                                 show_label=False,
                                 container=False,
                             )
+                    mode_summary = gr.Markdown(
+                        "Clone mode uses the trimmed reference clip and transcript to match a speaker.",
+                        elem_classes=["status-shell", "section-meta"],
+                    )
                     with gr.Row(elem_classes=["clone-only-shell"]) as clone_runtime_group:
                         with gr.Group(elem_classes=["field-shell", "tight", "single-line-field"]):
                             gr.HTML(field_header("Generation Device"))
@@ -1221,13 +1536,10 @@ def build_app() -> gr.Blocks:
                         elem_classes=["status-box", "status-shell"],
                     )
 
-                with gr.Column(scale=4, elem_classes=["workspace-stack"]):
-                    with gr.Column(elem_classes=["workspace-card", "workspace-stack"]):
-                            gr.HTML(
-                                """
-<div class="section-label">Render</div>
-<h2 class="section-title">Synthesis</h2>
-"""
+                with gr.Column(scale=4, elem_classes=["workspace-stack", "result-stack"]):
+                    with gr.Column(elem_classes=["workspace-card", "workspace-stack", "render-card"]):
+                            synthesis_header_component = gr.HTML(
+                                section_header("Render", "Voice Clone")
                             )
                             with gr.Group(elem_classes=["field-shell", "long-form-field"]):
                                 gr.HTML(field_header("Target Text"))
@@ -1237,7 +1549,7 @@ def build_app() -> gr.Blocks:
                                     show_label=False,
                                     container=False,
                                 )
-                            with gr.Row():
+                            with gr.Row(elem_classes=["button-row-tight"]):
                                 laughter_btn = gr.Button(
                                     "Insert [laughter]",
                                     variant="secondary",
@@ -1255,7 +1567,7 @@ def build_app() -> gr.Blocks:
                                     show_label=False,
                                     container=False,
                                 )
-                            with gr.Row(visible=False) as instruct_preset_row:
+                            with gr.Row(visible=False, elem_classes=["button-row-tight"]) as instruct_preset_row:
                                 preset_warm_female = gr.Button("Warm Female", variant="secondary", size="sm", elem_classes=["button-inline"])
                                 preset_low_male = gr.Button("Low Male", variant="secondary", size="sm", elem_classes=["button-inline"])
                                 preset_whisper = gr.Button("Whisper", variant="secondary", size="sm", elem_classes=["button-inline"])
@@ -1329,14 +1641,14 @@ def build_app() -> gr.Blocks:
                                 elem_classes=["primary-action"],
                             )
 
-                    with gr.Column(elem_classes=["workspace-card", "workspace-stack"]):
+                    with gr.Column(elem_classes=["workspace-card", "workspace-stack", "compact-card", "output-card"]):
                         gr.HTML(
                             """
 <div class="section-label">Output</div>
 <h2 class="section-title">Result</h2>
 """
                         )
-                        with gr.Group(elem_classes=["audio-stage", "audio-shell"]):
+                        with gr.Group(elem_classes=["audio-stage", "audio-shell", "compact-audio", "result-audio-shell"]):
                             gr.HTML(
                                 f'<div class="field-header">{field_header("Generated Output", "Listen here after each generation run.")}</div>'
                             )
@@ -1355,15 +1667,15 @@ def build_app() -> gr.Blocks:
                         with gr.Accordion(
                             "Generation Summary",
                             open=False,
-                            elem_classes=["accordion-shell"],
+                            elem_classes=["accordion-shell", "summary-console"],
                         ):
                             result_summary = gr.Markdown(
                                 "Your generated output summary will appear here.",
-                                elem_classes=["status-box", "status-shell"],
+                                elem_classes=["status-shell"],
                             )
                         run_status = gr.Markdown(
                             f"Environment: best detected device is `{get_best_device()}`.",
-                            elem_classes=["status-box", "status-shell"],
+                            elem_classes=["status-shell", "console-status"],
                         )
             notification_event = gr.Textbox(
                 value="",
@@ -1429,6 +1741,10 @@ def build_app() -> gr.Blocks:
                 clone_transcript_group,
                 instruct_group,
                 instruct_preset_row,
+                session_header_component,
+                mode_summary,
+                synthesis_header_component,
+                target_text,
                 generate_btn,
                 transcript_status,
                 clip_status,

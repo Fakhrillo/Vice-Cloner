@@ -36,7 +36,7 @@ def parse_args() -> argparse.Namespace:
         "--synthesis-mode",
         default="clone",
         choices=get_synthesis_mode_choices(),
-        help="OmniVoice mode: clone, design, or auto.",
+        help="OmniVoice mode: clone or design.",
     )
     parser.add_argument(
         "--instruct",

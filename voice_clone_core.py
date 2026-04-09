@@ -109,7 +109,7 @@ def get_asr_model_choices() -> list[str]:
 
 
 def get_synthesis_mode_choices() -> list[str]:
-    return ["clone", "design", "auto"]
+    return ["clone", "design"]
 
 
 def get_best_device() -> str:
