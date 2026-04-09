@@ -11,9 +11,11 @@ from voice_clone_core import (
     get_asr_model_choices,
     get_best_device,
     get_default_asr_device,
+    get_synthesis_mode_choices,
     inspect_audio,
     normalize_device_choice,
     normalize_language,
+    normalize_synthesis_mode,
     prepare_reference_audio,
     transcribe_reference,
 )
@@ -32,6 +34,12 @@ LANGUAGE_CHOICES = [
 
 DEVICE_CHOICES = ["auto", "cpu", "mps"]
 ASR_MODEL_CHOICES = get_asr_model_choices()
+SYNTHESIS_MODE_CHOICES = get_synthesis_mode_choices()
+VOICE_DESIGN_PRESETS = {
+    "Warm Female": "female, young adult, warm tone, medium pitch",
+    "Low Male": "male, low pitch, calm, mature",
+    "Whisper": "female, whisper, soft",
+}
 
 
 def field_header(title: str, hint: str | None = None) -> str:
@@ -142,6 +150,8 @@ window.voiceCloneStudio = window.voiceCloneStudio || {
     trimEnd,
     refText,
     language,
+    synthesisMode,
+    instruct,
     modelDevice,
     asrDevice,
     asrModel,
@@ -163,6 +173,8 @@ window.voiceCloneStudio = window.voiceCloneStudio || {
       safeEnd,
       refText,
       language,
+      synthesisMode,
+      instruct,
       modelDevice,
       asrDevice,
       asrModel,
@@ -788,16 +800,58 @@ def audio_markdown(path: str) -> str:
 
 
 def result_markdown(result: GenerationResult) -> str:
-    lines = [
-        f"- Output: `{result.output_path}`",
-        f"- Reference clip used: `{result.reference_path}`",
-        f"- Backend used: `{result.backend_used}`",
-        f"- Device used: `{result.device_used}`",
-        f"- Transcript used: `{result.reference_text}`",
-    ]
+    lines = [f"- Output: `{result.output_path}`", f"- Backend used: `{result.backend_used}`", f"- Device used: `{result.device_used}`"]
+    if result.reference_path is not None:
+        lines.append(f"- Reference clip used: `{result.reference_path}`")
+    if result.reference_text:
+        lines.append(f"- Transcript used: `{result.reference_text}`")
     if result.note:
         lines.append(f"- Note: {result.note}")
     return "\n".join(lines)
+
+
+def append_token(text: str | None, token: str) -> str:
+    base = (text or "").rstrip()
+    if not base:
+        return token
+    if base.endswith((" ", "\n")):
+        return f"{base}{token}"
+    return f"{base} {token}"
+
+
+def apply_instruct_preset(preset: str) -> str:
+    return VOICE_DESIGN_PRESETS[preset]
+
+
+def on_synthesis_mode_change(mode: str):
+    resolved_mode = normalize_synthesis_mode(mode)
+    is_design = resolved_mode == "design"
+    is_clone = resolved_mode == "clone"
+    generate_label = {
+        "clone": "Generate Voice Clone",
+        "design": "Generate Designed Voice",
+        "auto": "Generate Auto Voice",
+    }.get(resolved_mode, "Generate Audio")
+    transcript_message = (
+        "Transcript: use the button above to fill this from the active trim."
+        if is_clone
+        else "Transcript is only used in clone mode."
+    )
+    clip_message = (
+        "Status: reference audio is required in clone mode."
+        if is_clone
+        else "Status: reference audio is hidden in this mode."
+    )
+    return (
+        gr.update(visible=is_clone),
+        gr.update(visible=is_clone),
+        gr.update(visible=is_clone),
+        gr.update(visible=is_design),
+        gr.update(visible=is_design),
+        gr.update(value=generate_label),
+        transcript_message,
+        clip_message,
+    )
 
 
 def on_reference_change(audio_path: str | None):
@@ -912,6 +966,8 @@ def generate_action(
     trim_end: float,
     ref_text: str | None,
     language: str | None,
+    synthesis_mode: str,
+    instruct: str | None,
     model_device: str,
     asr_device: str,
     asr_model: str,
@@ -924,17 +980,28 @@ def generate_action(
     preprocess_prompt: bool,
     postprocess_output: bool,
 ):
-    if not audio_path:
+    resolved_mode = normalize_synthesis_mode(synthesis_mode)
+    if resolved_mode == "clone" and not audio_path:
         raise gr.Error("Upload or record a reference clip first.")
     if not text or not text.strip():
         raise gr.Error("Enter the target text you want to synthesize.")
 
-    prepared_path, _, _ = prepare_reference_audio(
-        ref_audio=audio_path,
-        start_seconds=trim_start,
-        end_seconds=trim_end,
-        output_stem=output_stem or "reference",
+    prepared_path: str | None = None
+    active_reference_output = audio_path
+    clip_details_output = (
+        audio_markdown(audio_path) if audio_path else "Reference audio is optional in this mode."
     )
+    if resolved_mode == "clone":
+        prepared_path_obj, _, _ = prepare_reference_audio(
+            ref_audio=audio_path,
+            start_seconds=trim_start,
+            end_seconds=trim_end,
+            output_stem=output_stem or "reference",
+        )
+        prepared_path = str(prepared_path_obj)
+        active_reference_output = prepared_path
+        clip_details_output = audio_markdown(prepared_path)
+
     result = generate_voice_clone(
         text=text,
         ref_audio=prepared_path,
@@ -951,13 +1018,15 @@ def generate_action(
         denoise=denoise,
         preprocess_prompt=preprocess_prompt,
         postprocess_output=postprocess_output,
+        synthesis_mode=resolved_mode,
+        instruct=instruct,
     )
     status = f"Generated `{result.output_path.name}` using `{result.device_used}`."
     notification_message = f"Voice generation finished: {result.output_path.name}."
     return (
         str(result.output_path),
-        str(prepared_path),
-        audio_markdown(str(prepared_path)),
+        active_reference_output,
+        clip_details_output,
         result.reference_text,
         result_markdown(result),
         status,
@@ -978,7 +1047,7 @@ def build_app() -> gr.Blocks:
             )
 
             with gr.Row(equal_height=False):
-                with gr.Column(scale=4, elem_classes=["workspace-card", "workspace-stack"]):
+                with gr.Column(scale=4, elem_classes=["workspace-card", "workspace-stack"]) as reference_column:
                     gr.HTML(
                         """
 <div class="section-label">Reference Lab</div>
@@ -1077,6 +1146,14 @@ def build_app() -> gr.Blocks:
                     )
                     with gr.Row():
                         with gr.Group(elem_classes=["field-shell", "tight", "single-line-field"]):
+                            gr.HTML(field_header("Mode"))
+                            synthesis_mode = gr.Dropdown(
+                                choices=SYNTHESIS_MODE_CHOICES,
+                                value="clone",
+                                show_label=False,
+                                container=False,
+                            )
+                        with gr.Group(elem_classes=["field-shell", "tight", "single-line-field"]):
                             gr.HTML(field_header("Language"))
                             language = gr.Dropdown(
                                 choices=LANGUAGE_CHOICES,
@@ -1092,7 +1169,7 @@ def build_app() -> gr.Blocks:
                                 show_label=False,
                                 container=False,
                             )
-                    with gr.Row():
+                    with gr.Row(elem_classes=["clone-only-shell"]) as clone_runtime_group:
                         with gr.Group(elem_classes=["field-shell", "tight", "single-line-field"]):
                             gr.HTML(field_header("Generation Device"))
                             model_device = gr.Dropdown(
@@ -1122,22 +1199,23 @@ def build_app() -> gr.Blocks:
                                 show_label=False,
                                 container=False,
                             )
-                    with gr.Group(elem_classes=["field-shell", "long-form-field"]):
-                        gr.HTML(field_header("Reference Transcript"))
-                        ref_text = gr.Textbox(
-                            lines=5,
-                            placeholder="Paste the exact words spoken in the active clip for the best cloning quality.",
-                            show_label=False,
-                            container=False,
-                            elem_classes=["short-text"],
+                    with gr.Column(elem_classes=["workspace-stack"], visible=True) as clone_transcript_group:
+                        with gr.Group(elem_classes=["field-shell", "long-form-field"]):
+                            gr.HTML(field_header("Reference Transcript"))
+                            ref_text = gr.Textbox(
+                                lines=5,
+                                placeholder="Paste the exact words spoken in the active clip for the best cloning quality.",
+                                show_label=False,
+                                container=False,
+                                elem_classes=["short-text"],
+                            )
+                        transcribe_btn = gr.Button(
+                            "Transcribe Active Trim",
+                            variant="secondary",
+                            size="lg",
+                            elem_id="transcribe-btn",
+                            elem_classes=["button-inline"],
                         )
-                    transcribe_btn = gr.Button(
-                        "Transcribe Active Trim",
-                        variant="secondary",
-                        size="lg",
-                        elem_id="transcribe-btn",
-                        elem_classes=["button-inline"],
-                    )
                     transcript_status = gr.Markdown(
                         "Transcript: use the button above to fill this from the active trim.",
                         elem_classes=["status-box", "status-shell"],
@@ -1159,6 +1237,28 @@ def build_app() -> gr.Blocks:
                                     show_label=False,
                                     container=False,
                                 )
+                            with gr.Row():
+                                laughter_btn = gr.Button(
+                                    "Insert [laughter]",
+                                    variant="secondary",
+                                    size="sm",
+                                    elem_classes=["button-inline"],
+                                )
+                            with gr.Group(
+                                elem_classes=["field-shell", "long-form-field"],
+                                visible=False,
+                            ) as instruct_group:
+                                gr.HTML(field_header("Style Instruction", "Comma-separated attributes for voice design, e.g. `female, low pitch, british accent`."))
+                                instruct = gr.Textbox(
+                                    lines=3,
+                                    placeholder="female, low pitch, british accent",
+                                    show_label=False,
+                                    container=False,
+                                )
+                            with gr.Row(visible=False) as instruct_preset_row:
+                                preset_warm_female = gr.Button("Warm Female", variant="secondary", size="sm", elem_classes=["button-inline"])
+                                preset_low_male = gr.Button("Low Male", variant="secondary", size="sm", elem_classes=["button-inline"])
+                                preset_whisper = gr.Button("Whisper", variant="secondary", size="sm", elem_classes=["button-inline"])
 
                             with gr.Accordion(
                                 "Advanced Controls",
@@ -1320,6 +1420,40 @@ def build_app() -> gr.Blocks:
                 return [audioPath, trimStart, trimEnd, language, modelDevice, asrDevice, asrModel];
             }""",
         )
+        synthesis_mode.change(
+            on_synthesis_mode_change,
+            inputs=[synthesis_mode],
+            outputs=[
+                reference_column,
+                clone_runtime_group,
+                clone_transcript_group,
+                instruct_group,
+                instruct_preset_row,
+                generate_btn,
+                transcript_status,
+                clip_status,
+            ],
+        )
+        laughter_btn.click(
+            append_token,
+            inputs=[target_text, gr.State("[laughter]")],
+            outputs=[target_text],
+        )
+        preset_warm_female.click(
+            apply_instruct_preset,
+            inputs=[gr.State("Warm Female")],
+            outputs=[instruct],
+        )
+        preset_low_male.click(
+            apply_instruct_preset,
+            inputs=[gr.State("Low Male")],
+            outputs=[instruct],
+        )
+        preset_whisper.click(
+            apply_instruct_preset,
+            inputs=[gr.State("Whisper")],
+            outputs=[instruct],
+        )
         generate_btn.click(
             generate_action,
             inputs=[
@@ -1329,6 +1463,8 @@ def build_app() -> gr.Blocks:
                 trim_end,
                 ref_text,
                 language,
+                synthesis_mode,
+                instruct,
                 model_device,
                 asr_device,
                 asr_model,
@@ -1357,6 +1493,8 @@ def build_app() -> gr.Blocks:
                 trimEnd,
                 refText,
                 language,
+                synthesisMode,
+                instruct,
                 modelDevice,
                 asrDevice,
                 asrModel,
@@ -1377,6 +1515,8 @@ def build_app() -> gr.Blocks:
                         trimEnd,
                         refText,
                         language,
+                        synthesisMode,
+                        instruct,
                         modelDevice,
                         asrDevice,
                         asrModel,
@@ -1397,6 +1537,8 @@ def build_app() -> gr.Blocks:
                     trimEnd,
                     refText,
                     language,
+                    synthesisMode,
+                    instruct,
                     modelDevice,
                     asrDevice,
                     asrModel,

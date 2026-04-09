@@ -53,8 +53,8 @@ class AudioInspection:
 @dataclass
 class GenerationResult:
     output_path: Path
-    reference_path: Path
-    reference_text: str
+    reference_path: Path | None
+    reference_text: str | None
     device_used: str
     backend_used: str
     note: str | None = None
@@ -106,6 +106,12 @@ def ensure_output_dirs() -> None:
 
 def get_asr_model_choices() -> list[str]:
     return list(ASR_MODEL_SPECS)
+
+
+def get_synthesis_mode_choices() -> list[str]:
+    return ["clone", "design", "auto"]
+
+
 def get_best_device() -> str:
     if torch.cuda.is_available():
         return "cuda"
@@ -153,6 +159,23 @@ def normalize_device_choice(device: str | None) -> str:
     if device is None or device == "auto":
         return get_best_device()
     return device
+
+
+def normalize_synthesis_mode(mode: str | None) -> str:
+    if mode is None:
+        return "clone"
+    normalized = mode.strip().lower()
+    aliases = {
+        "clone": "clone",
+        "voice-clone": "clone",
+        "voice_clone": "clone",
+        "design": "design",
+        "voice-design": "design",
+        "voice_design": "design",
+        "auto": "auto",
+        "tts": "auto",
+    }
+    return aliases.get(normalized, normalized)
 
 
 def resolve_generation_device(device: str | None) -> str:
@@ -456,10 +479,9 @@ def transcribe_reference(
     logging.info("Reference transcript: %s", ref_text)
     return ref_text
 
-
 def generate_voice_clone(
     text: str,
-    ref_audio: str | Path,
+    ref_audio: str | Path | None,
     ref_text: str | None,
     language: str | None = None,
     device: str | None = None,
@@ -473,6 +495,8 @@ def generate_voice_clone(
     denoise: bool = True,
     preprocess_prompt: bool = True,
     postprocess_output: bool = True,
+    synthesis_mode: str = "clone",
+    instruct: str | None = None,
 ) -> GenerationResult:
     ensure_output_dirs()
     global _OMNIVOICE_AUTO_DEVICE_OVERRIDE
@@ -482,16 +506,28 @@ def generate_voice_clone(
 
     resolved_device = resolve_generation_device(device)
     normalized_language = normalize_language(language)
+    resolved_synthesis_mode = normalize_synthesis_mode(synthesis_mode)
+    if resolved_synthesis_mode not in get_synthesis_mode_choices():
+        raise ValueError(
+            f"Unsupported synthesis mode '{synthesis_mode}'. "
+            f"Choose one of: {', '.join(get_synthesis_mode_choices())}."
+        )
     if asr_device is None or asr_device == "auto":
         resolved_asr_device = get_default_asr_device(resolved_device)
     else:
         resolved_asr_device = normalize_device_choice(asr_device)
 
-    if ref_text is not None and not ref_text.strip():
-        ref_text = None
+    file_stem = _slugify(output_stem or text[:40])
+    output_path = GENERATED_DIR / f"{_timestamp()}-{file_stem}.wav"
+    note_parts: list[str] = []
+    device_used = resolved_device
 
-    reference_text = ref_text.strip() if ref_text else None
-    if reference_text is None:
+    reference_text = ref_text.strip() if ref_text and ref_text.strip() else None
+
+    if resolved_synthesis_mode == "clone" and ref_audio is None:
+        raise ValueError("Reference audio is required in clone mode.")
+
+    if resolved_synthesis_mode == "clone" and reference_text is None:
         reference_text = transcribe_reference(
             ref_audio=ref_audio,
             asr_model=asr_model,
@@ -499,23 +535,35 @@ def generate_voice_clone(
             language=normalized_language,
         )
 
-    file_stem = _slugify(output_stem or text[:40])
-    output_path = GENERATED_DIR / f"{_timestamp()}-{file_stem}.wav"
-    note_parts: list[str] = []
-    device_used = resolved_device
-
     model = load_omnivoice_model(resolved_device)
     generation_kwargs: dict[str, object] = {
         "text": text.strip(),
         "language": normalized_language,
-        "ref_audio": str(ref_audio),
-        "ref_text": reference_text,
         "num_step": num_step,
         "guidance_scale": guidance_scale,
         "denoise": denoise,
         "preprocess_prompt": preprocess_prompt,
         "postprocess_output": postprocess_output,
     }
+    if resolved_synthesis_mode == "clone":
+        generation_kwargs["ref_audio"] = str(ref_audio)
+        generation_kwargs["ref_text"] = reference_text
+    elif resolved_synthesis_mode == "design":
+        if instruct and instruct.strip():
+            generation_kwargs["instruct"] = instruct.strip()
+        else:
+            note_parts.append("Voice design mode ran without a style instruction, so the model had to infer a default voice.")
+        if ref_audio is not None:
+            note_parts.append("Reference audio was ignored in voice design mode.")
+        if reference_text is not None:
+            note_parts.append("Reference transcript was ignored in voice design mode.")
+    else:
+        if ref_audio is not None:
+            note_parts.append("Reference audio was ignored in auto voice mode.")
+        if reference_text is not None:
+            note_parts.append("Reference transcript was ignored in auto voice mode.")
+        if instruct and instruct.strip():
+            note_parts.append("Style instruction was ignored in auto voice mode.")
     if speed is not None and speed != 1.0:
         generation_kwargs["speed"] = speed
     if duration is not None and duration > 0:
@@ -544,7 +592,7 @@ def generate_voice_clone(
 
     return GenerationResult(
         output_path=output_path,
-        reference_path=Path(ref_audio),
+        reference_path=Path(ref_audio) if ref_audio is not None else None,
         reference_text=reference_text,
         device_used=device_used,
         backend_used="omnivoice",

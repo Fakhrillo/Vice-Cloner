@@ -14,14 +14,25 @@ uv run python app.py
 
 Then open the local URL shown in the terminal.
 
+## Auto-Restart Dev Mode
+
+If you want the app to restart automatically after code changes:
+
+```bash
+uv run voiceclone-dev
+```
+
+This watches the project for changes to `.py`, `.toml`, and `.md` files and relaunches the Gradio app automatically.
+
 The studio lets you:
 
-- upload or record a reference clip
+- run OmniVoice in `clone`, `design`, or `auto` mode
+- upload or record a reference clip for clone mode
 - trim the active region and preview it
 - inspect duration, sample rate, RMS, and peak level
-- auto-transcribe the trimmed clip
+- auto-transcribe the trimmed clip in clone mode
 - switch between multiple ASR backends, including Uzbek-specific models
-- generate a cloned voice with practical controls
+- generate speech with practical controls
 
 Generated files are saved under `outputs/generated`, and trimmed reference clips are saved under `outputs/trimmed`.
 
@@ -38,6 +49,33 @@ uv run python main.py \
 ```
 
 If you omit `--ref-text`, the script transcribes the reference clip first and keeps ASR off MPS by default.
+
+## OmniVoice Modes
+
+- `clone`: uses reference audio and optional reference transcript to match a speaker
+- `design`: no reference audio, uses a style instruction such as `female, warm tone, medium pitch`
+- `auto`: no reference audio or style instruction, lets OmniVoice pick a default voice
+
+Examples:
+
+```bash
+uv run python main.py --text "Salom dunyo" --synthesis-mode auto
+```
+
+```bash
+uv run python main.py \
+  --text "Salom dunyo" \
+  --synthesis-mode design \
+  --instruct "female, warm tone, medium pitch"
+```
+
+```bash
+uv run python main.py \
+  --text "Salom dunyo" \
+  --synthesis-mode clone \
+  --ref-audio ref.wav \
+  --ref-text "REFERENCE TRANSCRIPT"
+```
 
 ## Try Standalone Uzbek TTS Models
 
@@ -72,7 +110,7 @@ uv run --script uzbek_tts.py \
 
 Generation backend:
 
-- `omnivoice`: the only built-in cloning backend in this project now, and the best fit here for Uzbek cloning coverage.
+- `omnivoice`: zero-shot voice cloning from a reference clip.
 
 Built-in ASR choices now include:
 

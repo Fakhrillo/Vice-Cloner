@@ -5,6 +5,7 @@ from voice_clone_core import (
     generate_voice_clone,
     get_asr_model_choices,
     get_default_asr_device,
+    get_synthesis_mode_choices,
     normalize_device_choice,
 )
 
@@ -18,18 +19,29 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--ref-audio",
-        default="ref.wav",
-        help="Reference audio path used for voice cloning.",
+        default=None,
+        help="Reference audio path used for clone mode.",
     )
     parser.add_argument(
         "--ref-text",
         default=None,
-        help="Exact transcript of the reference audio. If omitted, Whisper ASR is used first.",
+        help="Exact transcript of the reference audio. If omitted in clone mode, ASR is used first.",
     )
     parser.add_argument(
         "--language",
         default=None,
         help="Optional language hint such as 'uz' or 'Uzbek'.",
+    )
+    parser.add_argument(
+        "--synthesis-mode",
+        default="clone",
+        choices=get_synthesis_mode_choices(),
+        help="OmniVoice mode: clone, design, or auto.",
+    )
+    parser.add_argument(
+        "--instruct",
+        default=None,
+        help="Style instruction used in design mode, for example 'female, low pitch, british accent'.",
     )
     parser.add_argument(
         "--output-stem",
@@ -117,12 +129,19 @@ def main() -> None:
         denoise=args.denoise,
         preprocess_prompt=args.preprocess_prompt,
         postprocess_output=args.postprocess_output,
+        synthesis_mode=args.synthesis_mode,
+        instruct=args.instruct,
     )
 
     logging.info("Saved output to %s", result.output_path)
-    logging.info("Reference clip used: %s", result.reference_path)
+    if result.reference_path is not None:
+        logging.info("Reference clip used: %s", result.reference_path)
+    if result.reference_text:
+        logging.info("Reference transcript used: %s", result.reference_text)
     logging.info("Backend used: %s", result.backend_used)
     logging.info("Device used: %s", result.device_used)
+    if result.note:
+        logging.info("Note: %s", result.note)
 
 
 if __name__ == "__main__":
